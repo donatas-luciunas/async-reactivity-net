@@ -21,15 +21,32 @@ interface Serializer {
     stringify(value: any): Data;
 }
 
+// use Infinity to turn a limit off
+export interface ConnectionLimits {
+    maxLiveQueries?: number;
+    maxWatchers?: number;
+    maxPathLength?: number;
+}
+
+// 1008 would be the standard code, but browsers only allow 1000 and 3000-4999
+const limitExceededCode = 4008;
+
 export default class Connection {
     #socket: WebSocket;
     #liveQueryTypes: Map<string, LiveQueryConstructor>;
     #liveQueries = new Map<string, LiveQuery>();
     #watchers = new Map<Dependency<any>, Watcher<any>>();
     #serializer: Serializer;
+    #limits: Required<ConnectionLimits>;
     #disposed = false;
 
-    constructor(socket: WebSocket, liveQueryTypes: LiveQueryConstructor[], serializer: Serializer = JSON) {
+    constructor(
+        socket: WebSocket,
+        liveQueryTypes: LiveQueryConstructor[],
+        serializer: Serializer = JSON,
+        { maxLiveQueries = 10_000, maxWatchers = 10_000, maxPathLength = 100 }: ConnectionLimits = {}
+    ) {
+        this.#limits = { maxLiveQueries, maxWatchers, maxPathLength };
         this.#serializer = serializer;
         this.#socket = socket;
         this.#liveQueryTypes = new Map(liveQueryTypes.map(t => [t.type, t]));
@@ -40,12 +57,26 @@ export default class Connection {
     #onMessage = async (event: MessageEvent) => {
         const message: Message = this.#serializer.parse(event.data);
 
+        if (message.path.length > this.#limits.maxPathLength) {
+            this.#closeOnLimit('Path is too long');
+            return;
+        }
+
         const liveQuery = this.#getOrCreateLiveQuery(message.liveQuery);
+        if (!liveQuery) {
+            this.#closeOnLimit('Too many live queries');
+            return;
+        }
 
         const property: Dependency<any> = await getQueryProperty(liveQuery, message.path);
 
         if (message.watch) {
             if (!this.#disposed && !this.#watchers.has(property)) {
+                if (this.#watchers.size >= this.#limits.maxWatchers) {
+                    this.#closeOnLimit('Too many watchers');
+                    return;
+                }
+
                 let previousData: Data;
                 this.#watchers.set(property, new Watcher(property, async (value) => {
                     let set;
@@ -91,10 +122,20 @@ export default class Connection {
         this[Symbol.dispose]()
     };
 
+    // closes instead of throwing, because an error here would be an unhandled rejection
+    #closeOnLimit(reason: string) {
+        this[Symbol.dispose]();
+        this.#socket.close(limitExceededCode, reason);
+    }
+
+    // returns undefined when a new live query would exceed the limit
     #getOrCreateLiveQuery(liveQueryHead: { type: string; id: string }) {
         const key = getLiveQueryKey(liveQueryHead.type, liveQueryHead.id);
         let liveQuery = this.#liveQueries.get(key);
         if (!liveQuery) {
+            if (this.#liveQueries.size >= this.#limits.maxLiveQueries) {
+                return undefined;
+            }
             const type = this.#liveQueryTypes.get(liveQueryHead.type)!;
             liveQuery = new type(this, liveQueryHead.id) as LiveQuery;
             this.#liveQueries.set(key, liveQuery);

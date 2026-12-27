@@ -5,7 +5,7 @@ import { AddressInfo } from 'net';
 import { Computed, Ref } from 'async-reactivity';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import Connection from './Connection.js';
+import Connection, { ConnectionLimits } from './Connection.js';
 import Query from '../Query.js';
 import { getQueryProperty, PropertyPathPart } from '../Serializer.js';
 
@@ -117,6 +117,7 @@ describe('Connection', function () {
                 }
             }
 
+            query.connection[Symbol.dispose]();
             connection = new Connection(socket, [SlowLiveQuery]);
         });
 
@@ -162,6 +163,103 @@ describe('Connection', function () {
 
             assert.strictEqual(socket.readyState, WebSocket.OPEN);
             assert.deepStrictEqual(received, []);
+        });
+    });
+
+    describe('limits', function () {
+        let created: number;
+        let received: any[];
+        let closed: Promise<{ code: number; reason: string }>;
+
+        const connect = (limits: ConnectionLimits) => {
+            query.connection[Symbol.dispose]();
+            created = 0;
+            received = [];
+            client.on('message', data => received.push(JSON.parse(data.toString())));
+            closed = new Promise(resolve => client.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
+
+            class LimitedLiveQuery extends MyLiveQuery {
+                b = new Ref(6);
+                nested = { a: this.a };
+
+                constructor(connection: Connection, id: string) {
+                    super(connection, id);
+                    created++;
+                }
+            }
+
+            new Connection(socket, [LimitedLiveQuery], undefined, limits);
+        };
+
+        const send = (id: string, path: string[], action: object) => client.send(JSON.stringify({
+            liveQuery: { type: 'MyLiveQuery', id },
+            path: path.map(property),
+            ...action
+        }));
+        const watch = { watch: true };
+        const unwatch = { unwatch: true };
+
+        it('closes when there are too many live queries', async function () {
+            connect({ maxLiveQueries: 2 });
+            for (let i = 0; i < 10; i++) {
+                send(`${i}`, ['a'], watch);
+            }
+
+            assert.deepStrictEqual(await closed, { code: 4008, reason: 'Too many live queries' });
+            assert.strictEqual(created, 2);
+        });
+
+        it('allows existing live queries when the limit is reached', async function () {
+            connect({ maxLiveQueries: 1 });
+            send('1', ['a'], watch);
+            send('1', ['b'], watch);
+            await delay(20);
+
+            assert.deepStrictEqual(received.map(m => m.set.value), [5, 6]);
+            assert.strictEqual(client.readyState, WebSocket.OPEN);
+        });
+
+        it('closes when there are too many watchers', async function () {
+            connect({ maxWatchers: 1 });
+            send('1', ['a'], watch);
+            send('1', ['b'], watch);
+
+            assert.deepStrictEqual(await closed, { code: 4008, reason: 'Too many watchers' });
+        });
+
+        it('does not count removed or repeated watchers', async function () {
+            connect({ maxWatchers: 1 });
+            send('1', ['a'], watch);
+            send('1', ['a'], watch);
+            send('1', ['a'], unwatch);
+            send('1', ['b'], watch);
+            await delay(20);
+
+            assert.deepStrictEqual(received.map(m => m.set.value), [5, 6]);
+            assert.strictEqual(client.readyState, WebSocket.OPEN);
+        });
+
+        it('closes when the path is too long', async function () {
+            connect({ maxPathLength: 1 });
+            send('1', ['nested', 'a'], watch);
+
+            assert.deepStrictEqual(await closed, { code: 4008, reason: 'Path is too long' });
+            assert.strictEqual(created, 0);
+        });
+
+        it('allows a path at the limit', async function () {
+            connect({ maxPathLength: 2 });
+            send('1', ['nested', 'a'], watch);
+            await delay(20);
+
+            assert.deepStrictEqual(received.map(m => m.set.value), [5]);
+        });
+
+        it('has default limits', async function () {
+            connect({});
+            send('1', new Array(101).fill('a'), watch);
+
+            assert.deepStrictEqual(await closed, { code: 4008, reason: 'Path is too long' });
         });
     });
 });
