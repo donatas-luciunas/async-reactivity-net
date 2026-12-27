@@ -22,29 +22,31 @@ interface Serializer {
 }
 
 export default class Connection {
-    private socket: WebSocket;
-    private liveQueryTypes: Map<string, LiveQueryConstructor>;
-    private liveQueries = new Map<string, LiveQuery>();
-    private watchers = new Map<Dependency<any>, Watcher<any>>();
+    #socket: WebSocket;
+    #liveQueryTypes: Map<string, LiveQueryConstructor>;
+    #liveQueries = new Map<string, LiveQuery>();
+    #watchers = new Map<Dependency<any>, Watcher<any>>();
+    #serializer: Serializer;
 
-    constructor(socket: WebSocket, liveQueryTypes: LiveQueryConstructor[], private readonly serializer: Serializer = JSON) {
-        this.socket = socket;
-        this.liveQueryTypes = new Map(liveQueryTypes.map(t => [t.type, t]));
-        socket.addEventListener('message', this.onMessage);
-        socket.addEventListener('close', this.onClose);
+    constructor(socket: WebSocket, liveQueryTypes: LiveQueryConstructor[], serializer: Serializer = JSON) {
+        this.#serializer = serializer;
+        this.#socket = socket;
+        this.#liveQueryTypes = new Map(liveQueryTypes.map(t => [t.type, t]));
+        socket.addEventListener('message', this.#onMessage);
+        socket.addEventListener('close', this.#onClose);
     }
 
-    private onMessage = async (event: MessageEvent) => {
-        const message: Message = this.serializer.parse(event.data);
+    #onMessage = async (event: MessageEvent) => {
+        const message: Message = this.#serializer.parse(event.data);
 
-        const liveQuery = this.getOrCreateLiveQuery(message.liveQuery);
+        const liveQuery = this.#getOrCreateLiveQuery(message.liveQuery);
 
         const property: Dependency<any> = await getQueryProperty(liveQuery, message.path);
 
         if (message.watch) {
-            if (!this.watchers.has(property)) {
+            if (!this.#watchers.has(property)) {
                 let previousData: Data;
-                this.watchers.set(property, new Watcher(property, async (value) => {
+                this.#watchers.set(property, new Watcher(property, async (value) => {
                     let set;
                     try {
                         set = {
@@ -57,7 +59,7 @@ export default class Connection {
                             value: e
                         };
                     }
-                    const data = this.serializer.stringify({
+                    const data = this.#serializer.stringify({
                         liveQuery: {
                             type: (liveQuery.constructor as LiveQueryConstructor).type,
                             id: liveQuery.id,
@@ -68,41 +70,41 @@ export default class Connection {
                     if (data === previousData) {
                         return;
                     }
-                    this.socket.send(data);
+                    this.#socket.send(data);
                     previousData = data;
                 }));
             }
         } else if (message.unwatch) {
-            const w = this.watchers.get(property);
-            this.watchers.delete(property);
+            const w = this.#watchers.get(property);
+            this.#watchers.delete(property);
             w?.dispose();
         } else if (message.set) {
             (property as Ref<any>).value = message.set.type === 'resolve' ? Promise.resolve(message.set.value) : Promise.reject(message.set.value);
         }
     }
 
-    private onClose = () => {
+    #onClose = () => {
         this[Symbol.dispose]()
     };
 
-    private getOrCreateLiveQuery(liveQueryHead: { type: string; id: string }) {
+    #getOrCreateLiveQuery(liveQueryHead: { type: string; id: string }) {
         const key = getLiveQueryKey(liveQueryHead.type, liveQueryHead.id);
-        let liveQuery = this.liveQueries.get(key);
+        let liveQuery = this.#liveQueries.get(key);
         if (!liveQuery) {
-            const type = this.liveQueryTypes.get(liveQueryHead.type)!;
+            const type = this.#liveQueryTypes.get(liveQueryHead.type)!;
             liveQuery = new type(this, liveQueryHead.id) as LiveQuery;
-            this.liveQueries.set(key, liveQuery);
+            this.#liveQueries.set(key, liveQuery);
         }
         return liveQuery;
     }
 
     add(liveQuery: LiveQuery) {
         const key = getLiveQueryKey((liveQuery.constructor as LiveQueryConstructor).type, liveQuery.id);
-        this.liveQueries.set(key, liveQuery);
+        this.#liveQueries.set(key, liveQuery);
     }
 
     watch(liveQuery: LiveQuery, path: PropertyPathPart[]) {
-        this.socket.send(this.serializer.stringify({
+        this.#socket.send(this.#serializer.stringify({
             liveQuery: {
                 type: (liveQuery.constructor as LiveQueryConstructor).type,
                 id: liveQuery.id
@@ -113,7 +115,7 @@ export default class Connection {
     }
 
     unwatch(liveQuery: LiveQuery, path: PropertyPathPart[]) {
-        this.socket.send(this.serializer.stringify({
+        this.#socket.send(this.#serializer.stringify({
             liveQuery: {
                 type: (liveQuery.constructor as LiveQueryConstructor).type,
                 id: liveQuery.id
@@ -124,12 +126,12 @@ export default class Connection {
     }
 
     [Symbol.dispose]() {
-        this.socket.removeEventListener('message', this.onMessage);
-        this.socket.removeEventListener('close', this.onClose);
-        for (const watcher of this.watchers.values()) {
+        this.#socket.removeEventListener('message', this.#onMessage);
+        this.#socket.removeEventListener('close', this.#onClose);
+        for (const watcher of this.#watchers.values()) {
             watcher.dispose();
         }
-        for (const liveQuery of this.liveQueries.values()) {
+        for (const liveQuery of this.#liveQueries.values()) {
             liveQuery[Symbol.dispose]();
         }
     }

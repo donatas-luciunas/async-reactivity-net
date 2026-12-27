@@ -232,6 +232,18 @@ describe('getQueryProperty', function () {
             assert.strictEqual(result, undefined);
         });
 
+        it('register', async function () {
+            const q = new MyQuery();
+            const path: PropertyPathPart[] = [{
+                type: 'property',
+                name: 'register'
+            }];
+
+            const result = await getQueryProperty(q, path);
+
+            assert.strictEqual(result, undefined);
+        });
+
         it('dependents', async function () {
             const q = new MyQuery();
             const path: PropertyPathPart[] = [{

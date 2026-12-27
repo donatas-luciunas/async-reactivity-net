@@ -20,10 +20,10 @@ export default abstract class Query {
 
     #dependents: Dependent[] = [];
 
-    protected register = <T extends Dependent>(d: T): T => {
+    protected register<T extends Dependent>(d: T): T {
         this.#dependents.push(d);
         return d;
-    };
+    }
 
     [Symbol.dispose]() {
         for (const d of this.#dependents) {
