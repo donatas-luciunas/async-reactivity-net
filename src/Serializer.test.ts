@@ -244,6 +244,19 @@ describe('getQueryProperty', function () {
             assert.strictEqual(result, undefined);
         });
 
+        for (const [property, names] of Object.entries({
+            f: ['isEqual', 'dependents', '_value'],
+            g: ['effect', 'getter', 'isEqual', 'trackDependency', 'dependencies', 'state', '_value'],
+            h: ['start', 'stop', 'deferrer', 'listening', 'dependents', '_value']
+        })) {
+            for (const name of names) {
+                it(`${property}.${name}`, async function () {
+                    const path: PropertyPathPart[] = ['data', property, name].map(name => ({ type: 'property', name }));
+                    assert.strictEqual(await getQueryProperty(new MyQuery(), path), undefined);
+                });
+            }
+        }
+
         it('dependents', async function () {
             const q = new MyQuery();
             const path: PropertyPathPart[] = [{
