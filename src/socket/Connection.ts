@@ -21,15 +21,19 @@ interface Serializer {
     stringify(value: any): Data;
 }
 
-// use Infinity to turn a limit off
-export interface ConnectionLimits {
+export interface ConnectionOptions {
+    // use Infinity to turn a limit off
     maxLiveQueries?: number;
     maxWatchers?: number;
     maxPathLength?: number;
+    // called when a message cannot be processed or a value cannot be sent
+    // the connection stays open unless the handler closes it, without a handler it is always closed
+    onError?: (error: unknown, connection: Connection) => void;
 }
 
-// 1008 would be the standard code, but browsers only allow 1000 and 3000-4999
+// 1008 and 1011 would be the standard codes, but browsers only allow 1000 and 3000-4999
 const limitExceededCode = 4008;
+const internalErrorCode = 4011;
 
 export default class Connection {
     #socket: WebSocket;
@@ -37,16 +41,22 @@ export default class Connection {
     #liveQueries = new Map<string, LiveQuery>();
     #watchers = new Map<Dependency<any>, Watcher<any>>();
     #serializer: Serializer;
-    #limits: Required<ConnectionLimits>;
+    #maxLiveQueries: number;
+    #maxWatchers: number;
+    #maxPathLength: number;
+    #onError: ConnectionOptions['onError'];
     #disposed = false;
 
     constructor(
         socket: WebSocket,
         liveQueryTypes: LiveQueryConstructor[],
         serializer: Serializer = JSON,
-        { maxLiveQueries = 10_000, maxWatchers = 10_000, maxPathLength = 100 }: ConnectionLimits = {}
+        { maxLiveQueries = 10_000, maxWatchers = 10_000, maxPathLength = 100, onError }: ConnectionOptions = {}
     ) {
-        this.#limits = { maxLiveQueries, maxWatchers, maxPathLength };
+        this.#maxLiveQueries = maxLiveQueries;
+        this.#maxWatchers = maxWatchers;
+        this.#maxPathLength = maxPathLength;
+        this.#onError = onError;
         this.#serializer = serializer;
         this.#socket = socket;
         this.#liveQueryTypes = new Map(liveQueryTypes.map(t => [t.type, t]));
@@ -54,10 +64,19 @@ export default class Connection {
         socket.addEventListener('close', this.#onClose);
     }
 
+    // nothing awaits event listeners, so an error that escapes here would be an unhandled rejection
     #onMessage = async (event: MessageEvent) => {
+        try {
+            await this.#processMessage(event);
+        } catch (e) {
+            this.#handleError(e);
+        }
+    };
+
+    async #processMessage(event: MessageEvent) {
         const message: Message = this.#serializer.parse(event.data);
 
-        if (message.path.length > this.#limits.maxPathLength) {
+        if (message.path.length > this.#maxPathLength) {
             this.#closeOnLimit('Path is too long');
             return;
         }
@@ -72,7 +91,7 @@ export default class Connection {
 
         if (message.watch) {
             if (!this.#disposed && !this.#watchers.has(property)) {
-                if (this.#watchers.size >= this.#limits.maxWatchers) {
+                if (this.#watchers.size >= this.#maxWatchers) {
                     this.#closeOnLimit('Too many watchers');
                     return;
                 }
@@ -94,19 +113,23 @@ export default class Connection {
                     if (this.#disposed) {
                         return;
                     }
-                    const data = this.#serializer.stringify({
-                        liveQuery: {
-                            type: (liveQuery.constructor as LiveQueryConstructor).type,
-                            id: liveQuery.id,
-                        },
-                        path: message.path,
-                        set
-                    });
-                    if (data === previousData) {
-                        return;
+                    try {
+                        const data = this.#serializer.stringify({
+                            liveQuery: {
+                                type: (liveQuery.constructor as LiveQueryConstructor).type,
+                                id: liveQuery.id,
+                            },
+                            path: message.path,
+                            set
+                        });
+                        if (data === previousData) {
+                            return;
+                        }
+                        this.#socket.send(data);
+                        previousData = data;
+                    } catch (e) {
+                        this.#handleError(e);
                     }
-                    this.#socket.send(data);
-                    previousData = data;
                 }));
             }
         } else if (message.unwatch) {
@@ -114,7 +137,10 @@ export default class Connection {
             this.#watchers.delete(property);
             w?.dispose();
         } else if (message.set) {
-            (property as Ref<any>).value = message.set.type === 'resolve' ? Promise.resolve(message.set.value) : Promise.reject(message.set.value);
+            const value = message.set.type === 'resolve' ? Promise.resolve(message.set.value) : Promise.reject(message.set.value);
+            // a rejected value is valid even if nobody reads it, readers still get the rejection
+            value.catch(() => { });
+            (property as Ref<any>).value = value;
         }
     }
 
@@ -122,10 +148,21 @@ export default class Connection {
         this[Symbol.dispose]()
     };
 
-    // closes instead of throwing, because an error here would be an unhandled rejection
+    #handleError(error: unknown) {
+        if (this.#onError) {
+            this.#onError(error, this);
+        } else {
+            this.close(internalErrorCode, 'Internal error');
+        }
+    }
+
     #closeOnLimit(reason: string) {
+        this.close(limitExceededCode, reason);
+    }
+
+    close(code?: number, reason?: string) {
         this[Symbol.dispose]();
-        this.#socket.close(limitExceededCode, reason);
+        this.#socket.close(code, reason);
     }
 
     // returns undefined when a new live query would exceed the limit
@@ -133,7 +170,7 @@ export default class Connection {
         const key = getLiveQueryKey(liveQueryHead.type, liveQueryHead.id);
         let liveQuery = this.#liveQueries.get(key);
         if (!liveQuery) {
-            if (this.#liveQueries.size >= this.#limits.maxLiveQueries) {
+            if (this.#liveQueries.size >= this.#maxLiveQueries) {
                 return undefined;
             }
             const type = this.#liveQueryTypes.get(liveQueryHead.type)!;

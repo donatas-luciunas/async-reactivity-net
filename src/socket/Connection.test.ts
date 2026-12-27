@@ -5,7 +5,7 @@ import { AddressInfo } from 'net';
 import { Computed, Ref } from 'async-reactivity';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import Connection, { ConnectionLimits } from './Connection.js';
+import Connection, { ConnectionOptions } from './Connection.js';
 import Query from '../Query.js';
 import { getQueryProperty, PropertyPathPart } from '../Serializer.js';
 
@@ -62,7 +62,7 @@ describe('Connection', function () {
         assert.deepStrictEqual(Object.getOwnPropertyNames(query.connection), []);
     });
 
-    for (const name of ['socket', 'serializer', 'liveQueries', 'onMessage', 'onClose', 'add', 'watch', 'unwatch']) {
+    for (const name of ['socket', 'serializer', 'liveQueries', 'onMessage', 'onClose', 'add', 'watch', 'unwatch', 'close']) {
         it(`does not expose ${name}`, async function () {
             assert.strictEqual(await getQueryProperty(query, [property('connection'), property(name)]), undefined);
         });
@@ -171,7 +171,7 @@ describe('Connection', function () {
         let received: any[];
         let closed: Promise<{ code: number; reason: string }>;
 
-        const connect = (limits: ConnectionLimits) => {
+        const connect = (limits: ConnectionOptions) => {
             query.connection[Symbol.dispose]();
             created = 0;
             received = [];
@@ -260,6 +260,131 @@ describe('Connection', function () {
             send('1', new Array(101).fill('a'), watch);
 
             assert.deepStrictEqual(await closed, { code: 4008, reason: 'Path is too long' });
+        });
+    });
+
+    describe('errors', function () {
+        let errors: unknown[];
+        let unhandled: unknown[];
+        let received: any[];
+        let closed: Promise<{ code: number; reason: string }>;
+        let shared: Ref<any>;
+        let connection: Connection;
+        let mochaListeners: NodeJS.UnhandledRejectionListener[];
+        const onUnhandled = (e: unknown) => unhandled.push(e);
+
+        // mocha would fail the run on its own, but not always in the test that caused it
+        beforeEach(function () {
+            mochaListeners = process.listeners('unhandledRejection');
+            process.removeAllListeners('unhandledRejection');
+            process.on('unhandledRejection', onUnhandled);
+            errors = [];
+            unhandled = [];
+            received = [];
+        });
+
+        afterEach(function () {
+            process.off('unhandledRejection', onUnhandled);
+            mochaListeners.forEach(l => process.on('unhandledRejection', l));
+        });
+
+        const connect = (options?: ConnectionOptions) => {
+            query.connection[Symbol.dispose]();
+            client.on('message', data => received.push(JSON.parse(data.toString())));
+            closed = new Promise(resolve => client.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
+            const ref = shared = new Ref<any>(5);
+
+            class ErrorLiveQuery extends MyLiveQuery {
+                a = ref;
+            }
+
+            connection = new Connection(socket, [ErrorLiveQuery], undefined, options);
+        };
+        const collect = { onError: (e: unknown) => { errors.push(e); } };
+
+        const message = (path: string[], action: object, type = 'MyLiveQuery') => JSON.stringify({
+            liveQuery: { type, id: '1' },
+            path: path.map(property),
+            ...action
+        });
+        const watch = { watch: true };
+
+        const badMessages = {
+            'invalid JSON': 'x',
+            'an unknown live query type': message(['a'], watch, 'Unknown'),
+            'a path through a missing property': message(['missing', 'a'], watch)
+        };
+
+        for (const [name, data] of Object.entries(badMessages)) {
+            it(`closes on ${name}`, async function () {
+                connect();
+                client.send(data);
+
+                assert.deepStrictEqual(await closed, { code: 4011, reason: 'Internal error' });
+                await delay(20);
+                assert.deepStrictEqual(unhandled, []);
+            });
+
+            it(`passes ${name} to onError and stays open`, async function () {
+                connect(collect);
+                client.send(data);
+                client.send(message(['a'], watch));
+                await delay(20);
+
+                assert.strictEqual(errors.length, 1);
+                assert.ok(errors[0] instanceof Error);
+                assert.deepStrictEqual(received.map(m => m.set.value), [5]);
+                assert.strictEqual(client.readyState, WebSocket.OPEN);
+                assert.deepStrictEqual(unhandled, []);
+            });
+        }
+
+        it('closes when a value cannot be serialized', async function () {
+            connect();
+            shared.value = 1n;
+            client.send(message(['a'], watch));
+
+            assert.deepStrictEqual(await closed, { code: 4011, reason: 'Internal error' });
+            await delay(20);
+            assert.deepStrictEqual(unhandled, []);
+        });
+
+        it('keeps watching after a value cannot be serialized when onError is given', async function () {
+            connect(collect);
+            shared.value = 1n;
+            client.send(message(['a'], watch));
+            await delay(20);
+            shared.value = 6;
+            await delay(20);
+
+            assert.strictEqual(errors.length, 1);
+            assert.deepStrictEqual(received.map(m => m.set.value), [6]);
+            assert.deepStrictEqual(unhandled, []);
+        });
+
+        it('accepts a rejected value that nobody watches', async function () {
+            connect(collect);
+            client.send(message(['a'], { set: { type: 'reject', value: 1 } }));
+            await delay(20);
+
+            assert.deepStrictEqual(errors, []);
+            assert.deepStrictEqual(unhandled, []);
+            assert.strictEqual(client.readyState, WebSocket.OPEN);
+            await assert.rejects(async () => shared.value, e => e === 1);
+        });
+
+        it('allows onError to close the connection', async function () {
+            let passed: Connection | undefined;
+            connect({
+                onError: (_, c) => {
+                    passed = c;
+                    c.close(4000, 'Bad message');
+                }
+            });
+            client.send('x');
+
+            assert.deepStrictEqual(await closed, { code: 4000, reason: 'Bad message' });
+            assert.strictEqual(passed, connection);
         });
     });
 });
