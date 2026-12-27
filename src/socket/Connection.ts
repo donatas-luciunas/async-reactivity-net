@@ -27,6 +27,7 @@ export default class Connection {
     #liveQueries = new Map<string, LiveQuery>();
     #watchers = new Map<Dependency<any>, Watcher<any>>();
     #serializer: Serializer;
+    #disposed = false;
 
     constructor(socket: WebSocket, liveQueryTypes: LiveQueryConstructor[], serializer: Serializer = JSON) {
         this.#serializer = serializer;
@@ -44,7 +45,7 @@ export default class Connection {
         const property: Dependency<any> = await getQueryProperty(liveQuery, message.path);
 
         if (message.watch) {
-            if (!this.#watchers.has(property)) {
+            if (!this.#disposed && !this.#watchers.has(property)) {
                 let previousData: Data;
                 this.#watchers.set(property, new Watcher(property, async (value) => {
                     let set;
@@ -58,6 +59,9 @@ export default class Connection {
                             type: 'reject',
                             value: e
                         };
+                    }
+                    if (this.#disposed) {
+                        return;
                     }
                     const data = this.#serializer.stringify({
                         liveQuery: {
@@ -126,6 +130,7 @@ export default class Connection {
     }
 
     [Symbol.dispose]() {
+        this.#disposed = true;
         this.#socket.removeEventListener('message', this.#onMessage);
         this.#socket.removeEventListener('close', this.#onClose);
         for (const watcher of this.#watchers.values()) {
