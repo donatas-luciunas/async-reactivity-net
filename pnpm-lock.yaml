@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       async-reactivity:
-        specifier: ^2.3.0
-        version: 2.3.0
+        specifier: ^2.3.1
+        version: 2.3.1
       uuid:
         specifier: ^14.0.3
         version: 14.0.3
@@ -177,8 +177,8 @@ packages:
   argparse@3.0.5:
     resolution: {integrity: sha512-U1dXhyJkpza1NJXMyVfCTWtELao3TFxb8BW060AdsHFNCOtfRxPCCB9vQTthvAJJv7WdSX1wFBc6r4/y/zeiyw==}
 
-  async-reactivity@2.3.0:
-    resolution: {integrity: sha512-FyjZVCt48uglCQYWhO5bs7X/fmZVySj5dbkQUJMKWfDF9jKE9niYjaZtB5jW2xyHRwsabmgy6nxxHJ7Mx8sI9w==}
+  async-reactivity@2.3.1:
+    resolution: {integrity: sha512-OBeLtjIPcU+gMjP9MlAnXAw1rs8CUAe8l6SzUhf8xvN6O4/8uMlz2y9tpmXEF8QUJ273Plo7ZHP8VwrKeWIzJQ==}
 
   balanced-match@4.0.4:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
@@ -390,7 +390,7 @@ snapshots:
 
   argparse@3.0.5: {}
 
-  async-reactivity@2.3.0:
+  async-reactivity@2.3.1:
     dependencies:
       lodash-es: 4.18.1
 
